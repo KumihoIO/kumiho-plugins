@@ -22,6 +22,13 @@ DEFAULT_LOCAL_CE_ENDPOINT = "127.0.0.1:9190"
 DEFAULT_LOCAL_REDIS_URL = "redis://127.0.0.1:6379"
 DEFAULT_RESOURCE_DOCUMENTATION = "https://kumiho.io/docs/connect/claude"
 
+#: The audience every kumiho-db runtime signs into its tokens. Fixed by the
+#: runtime (``kumiho-db-control`` ``issuer.rs``), so it is a constant here and
+#: not a setting: a deployment cannot widen it.
+NATIVE_AUDIENCE = "kumiho-db"
+NATIVE_ISSUER_ENV = "KUMIHO_NATIVE_ISSUER"
+NATIVE_JWKS_URL_ENV = "KUMIHO_NATIVE_JWKS_URL"
+
 # Fixed identity used by ``KUMIHO_MCP_DEV_MODE=ce``. Deliberately obvious.
 DEV_TENANT_ID = "00000000-0000-4000-8000-00000000dev0"
 DEV_TENANT_SLUG = "dev-local"
@@ -164,6 +171,16 @@ class Settings:
     # ---- derived -------------------------------------------------------
     host_context: str = "claude"
 
+    # ---- second trust: tokens signed by a kumiho-db runtime -------------
+    #: Both ``None`` (the default) or both set; see :func:`_native_trust`.
+    native_issuer: Optional[str] = None
+    native_jwks_url: Optional[str] = None
+
+    @property
+    def native_enabled(self) -> bool:
+        """True when tokens signed by a kumiho-db runtime are accepted at all."""
+        return self.native_issuer is not None and self.native_jwks_url is not None
+
     @property
     def dev(self) -> bool:
         """True when auth is disabled and a fixed fake tenant is used."""
@@ -203,6 +220,68 @@ class Settings:
         }
 
 
+def _plain_https_url(name: str, value: str) -> str:
+    """``value`` if it is an https URL with a host and no userinfo, query or fragment."""
+    try:
+        parts = urlsplit(value)
+        usable = (
+            parts.scheme == "https"
+            and bool(parts.hostname)
+            and parts.username is None
+            and parts.password is None
+            and "@" not in parts.netloc
+            and not parts.query
+            and not parts.fragment
+            and "?" not in value
+            and "#" not in value
+        )
+    except ValueError:
+        usable = False
+    if not usable:
+        raise ValueError(
+            f"{name} must be an https URL with no credentials, query or fragment"
+        )
+    return value
+
+
+def _native_trust(v1_jwks_url: str, v1_audience: str) -> Tuple[Optional[str], Optional[str]]:
+    """``(issuer, jwks_url)`` of the kumiho-db runtimes, or ``(None, None)``.
+
+    Off unless both variables are set. Half a configuration is refused rather
+    than guessed at: an issuer with a derived JWKS URL, or a key set with no
+    issuer to pin it to, is exactly how two trusts end up sharing keys.
+
+    The issuer is kept byte for byte (no trailing-slash folding, unlike the
+    control plane's): it is compared with the token's ``iss`` exactly, as the
+    runtime's own verifier does.
+    """
+    issuer = _env(NATIVE_ISSUER_ENV)
+    jwks_url = _env(NATIVE_JWKS_URL_ENV)
+    if issuer is None and jwks_url is None:
+        return None, None
+    if issuer is None or jwks_url is None:
+        raise ValueError(
+            f"{NATIVE_ISSUER_ENV} and {NATIVE_JWKS_URL_ENV} must be set together "
+            "(or neither, which leaves kumiho-db token trust off)"
+        )
+    _plain_https_url(NATIVE_ISSUER_ENV, issuer)
+    _plain_https_url(NATIVE_JWKS_URL_ENV, jwks_url)
+    if jwks_url.rstrip("/") == v1_jwks_url.rstrip("/"):
+        # The two issuers may share a URL; they must never share keys. With the
+        # control plane's key trusted as native, anything it signs with
+        # audience "kumiho-db" and ver 2 would pass as a runtime token.
+        raise ValueError(
+            f"{NATIVE_JWKS_URL_ENV} must not be the control plane's JWKS (KUMIHO_JWKS_URL)"
+        )
+    if v1_audience == NATIVE_AUDIENCE:
+        raise ValueError(
+            f"KUMIHO_MCP_AUDIENCE must not be {NATIVE_AUDIENCE!r} while "
+            f"{NATIVE_ISSUER_ENV} is set: the audience is what tells the two token "
+            "formats apart when their issuers share a URL"
+        )
+    return issuer, jwks_url
+
+
 def load_settings(environ: Optional[dict] = None) -> Settings:
     """Build :class:`Settings` from ``os.environ`` (or an override mapping)."""
 
@@ -233,14 +312,19 @@ def load_settings(environ: Optional[dict] = None) -> Settings:
     if host_context not in {"claude", "chatgpt", "codex"}:
         raise ValueError("KUMIHO_MCP_HOST_CONTEXT must be claude, chatgpt, or codex")
 
+    audience = _env("KUMIHO_MCP_AUDIENCE", DEFAULT_AUDIENCE) or DEFAULT_AUDIENCE
+    native_issuer, native_jwks_url = _native_trust(jwks_url, audience)
+
     return Settings(
         host_context=host_context,
+        native_issuer=native_issuer,
+        native_jwks_url=native_jwks_url,
         public_url=public_url,
         issuer=issuer,
         jwks_url=jwks_url,
         control_plane_url=control_plane_url,
         control_plane_internal_key=_env("KUMIHO_CONTROL_PLANE_INTERNAL_KEY"),
-        audience=_env("KUMIHO_MCP_AUDIENCE", DEFAULT_AUDIENCE) or DEFAULT_AUDIENCE,
+        audience=audience,
         # Always on, dev mode included: several SDK guards key off the *process*
         # flag between requests, not only off an active request context, so a
         # dev run that left it unset would exercise a different code path than

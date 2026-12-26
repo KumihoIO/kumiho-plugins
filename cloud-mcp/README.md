@@ -148,6 +148,8 @@ the payload it asserted on.
 | `KUMIHO_CONTROL_PLANE_URL` | `https://control.kumiho.cloud` | Discovery + service-token introspection. |
 | `KUMIHO_CONTROL_PLANE_INTERNAL_KEY` | — | `x-control-plane-key` for introspection. **Without it `x-api-key` auth fails closed.** |
 | `KUMIHO_MCP_AUDIENCE` | `kumiho-server` | Expected `aud`. |
+| `KUMIHO_NATIVE_ISSUER` | — (off) | Exact `iss` of the kumiho-db runtimes. Set together with `KUMIHO_NATIVE_JWKS_URL` to accept the access tokens those runtimes sign for the tenants they host. See *Tokens signed by a kumiho-db runtime*. |
+| `KUMIHO_NATIVE_JWKS_URL` | — (off) | The runtimes' public JWKS. **Never** the control plane's JWKS; startup refuses that. |
 | `KUMIHO_MCP_HOSTED` | `1` | Shared-server rules: no `~/.kumiho`, no env credentials, per-tenant caches. |
 | `KUMIHO_MCP_DEV_MODE` | — | `ce` disables auth and pins a fake tenant. **Never set in production.** |
 | `KUMIHO_LOCAL_SERVER_ENDPOINT` | `127.0.0.1:9190` | CE backend for dev mode. |
@@ -166,6 +168,46 @@ the payload it asserted on.
 | `KUMIHO_MCP_ENABLE_SSE` | `0` | Must remain `0`. Setting `1` fails startup; use Streamable HTTP. |
 | `KUMIHO_MCP_JSON_RESPONSE` | `0` | Answer POSTs with JSON instead of SSE (tests use this). |
 | `KUMIHO_MCP_LOG_LEVEL` | `INFO` | Root log level. |
+
+### Tokens signed by a kumiho-db runtime
+
+Off by default. With neither variable set, nothing below exists and the service
+accepts exactly the two control-plane credentials it always has.
+
+A tenant whose data lives on kumiho-db gets its OAuth access token from its
+runtime, not from the control plane (the token endpoint is still the control
+plane's, so the PRM and the challenge do not change). That token is a different
+format: issuer and key set of the runtime, `aud` `kumiho-db`, `ver` 2, at most
+900 seconds, and the closed claim set `iss aud ver sub tenant_id roles iat exp
+type` (plus the optional `nbf jti tenant_slug tenant_tier email name
+policy_version policy_epoch` the runtime's verifier allows).
+
+Set `KUMIHO_NATIVE_ISSUER` and `KUMIHO_NATIVE_JWKS_URL` (both, or startup
+fails) to accept it. Then:
+
+- The key set is chosen by the token's issuer, compared exactly. A token of the
+  kumiho-db issuer is verified only with the kumiho-db JWKS and is never tried
+  against the control plane's keys; every other token is verified only with the
+  control plane's keys. If the runtimes sign under the control plane's issuer
+  URL, the audience (`kumiho-db` exactly) selects instead; the key sets stay
+  separate either way.
+- ES256 with a `kid` from that JWKS, `exp`/`iss`/`aud`/`iat`/`sub` required,
+  `aud` exactly `kumiho-db`, `ver` exactly 2, any claim outside the set above
+  refused, `Authorization: Bearer` only.
+- The caller is `tenant_id` of the token, user `sub` (`service:<sub>` for a
+  `service_token` principal), and its gRPC client is built with the same token
+  and `x-tenant-id`, at the endpoint the control plane's discovery answers for
+  that token.
+- Dashboard API keys of the same tenants are control-plane JWTs and keep the
+  introspected `x-api-key` path.
+
+The runtime's token names no `scope`, `client_id` or `resource`, and its
+audience is the data plane. This server therefore cannot tell a token granted
+to an MCP connector from any other token the runtime signed for the same
+principal and tenant, and cannot enforce the consented scope; it grants
+`memory` and leaves authorization to the runtime, as it does for an API key.
+Closing that needs the runtime to sign an audience or resource this server can
+require.
 
 Variables that must **never** be set on a hosted box, because they would give
 every tenant one ambient identity: `KUMIHO_AUTH_TOKEN`, `KUMIHO_SERVICE_TOKEN`,
