@@ -13,6 +13,11 @@ control plane with the same ES256 key:
     dashboard does not invalidate the JWT*, so every request additionally
     introspects ``token_id`` against the control plane. That call fails closed:
     if we cannot confirm the key is still active, the request is rejected.
+
+A third credential exists only when ``KUMIHO_NATIVE_ISSUER`` and
+``KUMIHO_NATIVE_JWKS_URL`` are set: the access token a kumiho-db runtime signs
+for a tenant it hosts. It is a different format under a different issuer and
+key set, and is verified by :mod:`kumiho_cloud_mcp.native_auth`, never here.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import anyio
 import httpx
@@ -34,14 +39,20 @@ from .settings import (
     DEV_TENANT_SLUG,
     DEV_TOKEN_ID,
     DEV_USER_ID,
+    NATIVE_AUDIENCE,
     REQUIRED_SCOPE,
     Settings,
 )
 from .singleflight import KeyedGate
 
+if TYPE_CHECKING:  # pragma: no cover - native_auth imports this module
+    from .native_auth import NativeTokenVerifier
+
 logger = logging.getLogger("kumiho.cloud_mcp.auth")
 
 _ALLOWED_ALGS = ("ES256",)
+#: ``ver`` of a kumiho-db runtime's token; control-plane tokens are version 1.
+NATIVE_VERSION_MARK = 2
 
 
 class AuthError(Exception):
@@ -69,7 +80,7 @@ class Principal:
     tenant_id: str
     user_id: str
     token: str
-    kind: str  # "oauth" | "service" | "dev"
+    kind: str  # "oauth" | "service" | "dev" | "native"
     token_id: Optional[str] = None
     client_id: Optional[str] = None
     tenant_slug: Optional[str] = None
@@ -109,8 +120,17 @@ class JwksCache:
     stream of bogus tokens cannot turn into a stream of outbound requests).
     """
 
-    def __init__(self, url: str, *, ttl: float, cooldown: float, timeout: float) -> None:
+    def __init__(
+        self,
+        url: str,
+        *,
+        ttl: float,
+        cooldown: float,
+        timeout: float,
+        label: str = "control-plane",
+    ) -> None:
         self.url = url
+        self.label = label
         self.ttl = ttl
         self.cooldown = cooldown
         self.timeout = timeout
@@ -151,7 +171,7 @@ class JwksCache:
             return next(iter(self._keys.values()))
         raise AuthError(
             "invalid_token",
-            "signing key not found in the control-plane JWKS",
+            f"signing key not found in the {self.label} JWKS",
             token_present=True,
         )
 
@@ -297,10 +317,19 @@ class Authenticator:
             timeout=settings.http_timeout_seconds,
         )
         self.introspector = ServiceTokenIntrospector(settings)
+        #: The kumiho-db trust, or ``None`` (the default): then no token is ever
+        #: classified as native and this class behaves as it always has.
+        self.native: Optional["NativeTokenVerifier"] = None
+        if settings.native_enabled:
+            from .native_auth import NativeTokenVerifier
+
+            self.native = NativeTokenVerifier(settings)
 
     def attach(self, client: httpx.AsyncClient) -> None:
         self.jwks.attach(client)
         self.introspector.attach(client)
+        if self.native is not None:
+            self.native.attach(client)
 
     # -- public ----------------------------------------------------------
     async def authenticate(self, headers) -> Principal:
@@ -315,7 +344,22 @@ class Authenticator:
                 "invalid_token", "malformed Authorization header", token_present=True
             )
 
+        if self.native is not None:
+            # One issuer, one key set. A token of the kumiho-db issuer is judged
+            # by that trust alone and never falls through to the keys below; a
+            # token of any other issuer never reaches the kumiho-db keys.
+            if self.native.claims_token(token):
+                return await self.native.authenticate(token, source)
+
         claims = await self._verify_jwt(token)
+        if self.native is not None and _looks_native(claims):
+            # The reverse direction, stated outright: nothing the control
+            # plane's keys verify is accepted in the kumiho-db token's shape.
+            raise AuthError(
+                "invalid_token",
+                "a kumiho-db token is not accepted from this issuer",
+                token_present=True,
+            )
         return await self._principal_from_claims(token, claims, source)
 
     # -- internals -------------------------------------------------------
@@ -441,6 +485,13 @@ class Authenticator:
             "token is neither an MCP access token nor a service token",
             token_present=True,
         )
+
+
+def _looks_native(claims: Dict[str, Any]) -> bool:
+    """Whether verified control-plane claims carry the kumiho-db token's marks."""
+    audience = claims.get("aud")
+    audiences = audience if isinstance(audience, list) else [audience]
+    return claims.get("ver") == NATIVE_VERSION_MARK or NATIVE_AUDIENCE in audiences
 
 
 def _seconds_until(value: Any) -> Optional[float]:

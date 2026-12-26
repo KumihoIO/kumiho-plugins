@@ -403,6 +403,7 @@ def create_app(settings: Optional[Settings] = None, *, server_factory=None) -> S
                     "version": __version__,
                     "public_url": settings.public_url,
                     "issuer": settings.issuer,
+                    **({"native_issuer": settings.native_issuer} if settings.native_enabled else {}),
                     "dev_mode": settings.dev_mode,
                     "profile_source": profile_source,
                     "upstream_request_context": HAVE_UPSTREAM_REQUEST_CONTEXT,
