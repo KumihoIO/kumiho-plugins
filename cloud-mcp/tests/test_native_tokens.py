@@ -648,3 +648,15 @@ async def test_oversized_native_token_is_refused_before_any_key_lookup(
     token = native_keypair.sign(native_claims(name="n" * 1000, email="e" * 1000)) + "A" * 16_384
     assert (await _status(app, world, token)).status_code == 401
     assert world.native_jwks_calls == 0
+
+
+async def test_deeply_nested_unsigned_payload_is_a_401_not_a_500(app, world):
+    """The payload is parsed for routing before any signature check, so an
+    anonymous caller controls its nesting."""
+
+    def segment(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    token = ".".join((segment(b'{"alg":"ES256"}'), segment(b"[" * 5000), segment(b"x")))
+    assert (await _status(app, world, token)).status_code == 401
+    assert world.native_jwks_calls == 0

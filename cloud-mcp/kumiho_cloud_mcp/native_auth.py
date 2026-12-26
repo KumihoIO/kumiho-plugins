@@ -103,7 +103,7 @@ def _unverified_payload(token: str) -> Optional[Dict[str, Any]]:
     try:
         raw = base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
         payload = json.loads(raw)
-    except (ValueError, binascii.Error, UnicodeDecodeError):
+    except (ValueError, binascii.Error, UnicodeDecodeError, RecursionError):
         return None
     return payload if isinstance(payload, dict) else None
 
