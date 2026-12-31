@@ -28,6 +28,8 @@ DEFAULT_RESOURCE_DOCUMENTATION = "https://kumiho.io/docs/connect/claude"
 NATIVE_AUDIENCE = "kumiho-db"
 NATIVE_ISSUER_ENV = "KUMIHO_NATIVE_ISSUER"
 NATIVE_JWKS_URL_ENV = "KUMIHO_NATIVE_JWKS_URL"
+NATIVE_ISSUER_2_ENV = "KUMIHO_NATIVE_ISSUER_2"
+NATIVE_JWKS_URL_2_ENV = "KUMIHO_NATIVE_JWKS_URL_2"
 
 # Fixed identity used by ``KUMIHO_MCP_DEV_MODE=ce``. Deliberately obvious.
 DEV_TENANT_ID = "00000000-0000-4000-8000-00000000dev0"
@@ -176,10 +178,25 @@ class Settings:
     native_issuer: Optional[str] = None
     native_jwks_url: Optional[str] = None
 
+    #: An optional second kumiho-db issuer with its own key set; both ``None``
+    #: (the default) or both set, and only next to the first. See
+    #: :func:`_second_native_trust`.
+    native_issuer_2: Optional[str] = None
+    native_jwks_url_2: Optional[str] = None
+
     @property
     def native_enabled(self) -> bool:
         """True when tokens signed by a kumiho-db runtime are accepted at all."""
         return self.native_issuer is not None and self.native_jwks_url is not None
+
+    @property
+    def native_second_enabled(self) -> bool:
+        """True when a second kumiho-db issuer is accepted next to the first."""
+        return (
+            self.native_enabled
+            and self.native_issuer_2 is not None
+            and self.native_jwks_url_2 is not None
+        )
 
     @property
     def dev(self) -> bool:
@@ -282,6 +299,49 @@ def _native_trust(v1_jwks_url: str, v1_audience: str) -> Tuple[Optional[str], Op
     return issuer, jwks_url
 
 
+def _second_native_trust(
+    v1_issuer: str, v1_jwks_url: str, first_issuer: Optional[str], first_jwks_url: Optional[str]
+) -> Tuple[Optional[str], Optional[str]]:
+    """``(issuer, jwks_url)`` of a second kumiho-db runtime, or ``(None, None)``.
+
+    Off unless both variables are set. It exists only next to the first trust,
+    and is a trust of its own: its issuer differs from the first runtime's and
+    from the control plane's (the issuer, compared exactly, is the only thing
+    that chooses between the kumiho-db verifiers), and its key set is shared
+    with neither. A token of one runtime is therefore never verified with the
+    other runtime's keys.
+    """
+    issuer = _env(NATIVE_ISSUER_2_ENV)
+    jwks_url = _env(NATIVE_JWKS_URL_2_ENV)
+    if issuer is None and jwks_url is None:
+        return None, None
+    if issuer is None or jwks_url is None:
+        raise ValueError(
+            f"{NATIVE_ISSUER_2_ENV} and {NATIVE_JWKS_URL_2_ENV} must be set together "
+            "(or neither, which leaves the second kumiho-db issuer off)"
+        )
+    if first_issuer is None or first_jwks_url is None:
+        raise ValueError(
+            f"{NATIVE_ISSUER_2_ENV} needs {NATIVE_ISSUER_ENV} and {NATIVE_JWKS_URL_ENV}: "
+            "a second kumiho-db issuer is only accepted next to the first"
+        )
+    _plain_https_url(NATIVE_ISSUER_2_ENV, issuer)
+    _plain_https_url(NATIVE_JWKS_URL_2_ENV, jwks_url)
+    if issuer == first_issuer:
+        raise ValueError(f"{NATIVE_ISSUER_2_ENV} must differ from {NATIVE_ISSUER_ENV}")
+    if issuer.rstrip("/") == v1_issuer.rstrip("/"):
+        raise ValueError(
+            f"{NATIVE_ISSUER_2_ENV} must not be the control plane's issuer (KUMIHO_AS_ISSUER)"
+        )
+    if jwks_url.rstrip("/") == first_jwks_url.rstrip("/"):
+        raise ValueError(f"{NATIVE_JWKS_URL_2_ENV} must differ from {NATIVE_JWKS_URL_ENV}")
+    if jwks_url.rstrip("/") == v1_jwks_url.rstrip("/"):
+        raise ValueError(
+            f"{NATIVE_JWKS_URL_2_ENV} must not be the control plane's JWKS (KUMIHO_JWKS_URL)"
+        )
+    return issuer, jwks_url
+
+
 def load_settings(environ: Optional[dict] = None) -> Settings:
     """Build :class:`Settings` from ``os.environ`` (or an override mapping)."""
 
@@ -314,11 +374,16 @@ def load_settings(environ: Optional[dict] = None) -> Settings:
 
     audience = _env("KUMIHO_MCP_AUDIENCE", DEFAULT_AUDIENCE) or DEFAULT_AUDIENCE
     native_issuer, native_jwks_url = _native_trust(jwks_url, audience)
+    native_issuer_2, native_jwks_url_2 = _second_native_trust(
+        issuer, jwks_url, native_issuer, native_jwks_url
+    )
 
     return Settings(
         host_context=host_context,
         native_issuer=native_issuer,
         native_jwks_url=native_jwks_url,
+        native_issuer_2=native_issuer_2,
+        native_jwks_url_2=native_jwks_url_2,
         public_url=public_url,
         issuer=issuer,
         jwks_url=jwks_url,

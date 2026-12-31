@@ -150,6 +150,8 @@ the payload it asserted on.
 | `KUMIHO_MCP_AUDIENCE` | `kumiho-server` | Expected `aud`. |
 | `KUMIHO_NATIVE_ISSUER` | — (off) | Exact `iss` of the kumiho-db runtimes. Set together with `KUMIHO_NATIVE_JWKS_URL` to accept the access tokens those runtimes sign for the tenants they host. See *Tokens signed by a kumiho-db runtime*. |
 | `KUMIHO_NATIVE_JWKS_URL` | — (off) | The runtimes' public JWKS. **Never** the control plane's JWKS; startup refuses that. |
+| `KUMIHO_NATIVE_ISSUER_2` | — (off) | Exact `iss` of a second kumiho-db runtime that signs with its own keys. Set together with `KUMIHO_NATIVE_JWKS_URL_2`, and only next to the first pair. Must differ from `KUMIHO_NATIVE_ISSUER` and from the control plane's issuer. |
+| `KUMIHO_NATIVE_JWKS_URL_2` | — (off) | That runtime's public JWKS. Must differ from `KUMIHO_NATIVE_JWKS_URL` and from the control plane's JWKS; startup refuses either. A token is verified only with the key set of its own issuer. |
 | `KUMIHO_MCP_HOSTED` | `1` | Shared-server rules: no `~/.kumiho`, no env credentials, per-tenant caches. |
 | `KUMIHO_MCP_DEV_MODE` | — | `ce` disables auth and pins a fake tenant. **Never set in production.** |
 | `KUMIHO_LOCAL_SERVER_ENDPOINT` | `127.0.0.1:9190` | CE backend for dev mode. |
