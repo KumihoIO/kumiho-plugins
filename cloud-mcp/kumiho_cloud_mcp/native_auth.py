@@ -111,14 +111,24 @@ def _unverified_payload(token: str) -> Optional[Dict[str, Any]]:
 class NativeTokenVerifier:
     """Authenticates tokens of one kumiho-db issuer against that issuer's keys."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        issuer: Optional[str] = None,
+        jwks_url: Optional[str] = None,
+    ) -> None:
+        """The first trust of ``settings``, or the one named by ``issuer`` and
+        ``jwks_url`` (both, for the optional second runtime)."""
         if not settings.native_enabled:
             raise ValueError("kumiho-db token trust is not configured")
-        self.issuer: str = settings.native_issuer or ""
+        if (issuer is None) != (jwks_url is None):
+            raise ValueError("a kumiho-db issuer and its key set are given together")
+        self.issuer: str = issuer or settings.native_issuer or ""
         #: When both issuers are one URL, the issuer alone selects nothing.
         self._shares_issuer_url = self.issuer == settings.issuer
         self.jwks = JwksCache(
-            settings.native_jwks_url or "",
+            jwks_url or settings.native_jwks_url or "",
             ttl=settings.jwks_cache_seconds,
             cooldown=settings.jwks_refresh_cooldown_seconds,
             timeout=settings.http_timeout_seconds,

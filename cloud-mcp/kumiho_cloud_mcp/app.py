@@ -404,6 +404,11 @@ def create_app(settings: Optional[Settings] = None, *, server_factory=None) -> S
                     "public_url": settings.public_url,
                     "issuer": settings.issuer,
                     **({"native_issuer": settings.native_issuer} if settings.native_enabled else {}),
+                    **(
+                        {"native_issuer_2": settings.native_issuer_2}
+                        if settings.native_second_enabled
+                        else {}
+                    ),
                     "dev_mode": settings.dev_mode,
                     "profile_source": profile_source,
                     "upstream_request_context": HAVE_UPSTREAM_REQUEST_CONTEXT,

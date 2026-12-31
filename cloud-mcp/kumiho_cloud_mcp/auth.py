@@ -320,16 +320,28 @@ class Authenticator:
         #: The kumiho-db trust, or ``None`` (the default): then no token is ever
         #: classified as native and this class behaves as it always has.
         self.native: Optional["NativeTokenVerifier"] = None
+        #: Every kumiho-db trust, the first one first. One verifier, one issuer,
+        #: one key set: the optional second runtime gets its own.
+        self.natives: List["NativeTokenVerifier"] = []
         if settings.native_enabled:
             from .native_auth import NativeTokenVerifier
 
             self.native = NativeTokenVerifier(settings)
+            self.natives.append(self.native)
+            if settings.native_second_enabled:
+                self.natives.append(
+                    NativeTokenVerifier(
+                        settings,
+                        issuer=settings.native_issuer_2,
+                        jwks_url=settings.native_jwks_url_2,
+                    )
+                )
 
     def attach(self, client: httpx.AsyncClient) -> None:
         self.jwks.attach(client)
         self.introspector.attach(client)
-        if self.native is not None:
-            self.native.attach(client)
+        for native in self.natives:
+            native.attach(client)
 
     # -- public ----------------------------------------------------------
     async def authenticate(self, headers) -> Principal:
@@ -344,12 +356,14 @@ class Authenticator:
                 "invalid_token", "malformed Authorization header", token_present=True
             )
 
-        if self.native is not None:
-            # One issuer, one key set. A token of the kumiho-db issuer is judged
-            # by that trust alone and never falls through to the keys below; a
-            # token of any other issuer never reaches the kumiho-db keys.
-            if self.native.claims_token(token):
-                return await self.native.authenticate(token, source)
+        for native in self.natives:
+            # One issuer, one key set. A token of a kumiho-db issuer is judged
+            # by that issuer's trust alone (the issuers are distinct, so at most
+            # one claims it) and never falls through to the keys below or to the
+            # other runtime's; a token of any other issuer never reaches the
+            # kumiho-db keys.
+            if native.claims_token(token):
+                return await native.authenticate(token, source)
 
         claims = await self._verify_jwt(token)
         if self.native is not None and _looks_native(claims):
