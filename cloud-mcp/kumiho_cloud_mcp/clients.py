@@ -57,6 +57,11 @@ class RoutingError(RuntimeError):
     """Discovery could not resolve a regional server for the tenant."""
 
 
+#: ``(tenant, token issuer)``: a route learned with one issuer's token must not let another
+#: issuer's token skip the control plane's check that the issuer serves the tenant.
+_RouteKey = Tuple[str, Optional[str]]
+
+
 class DiscoveryRouter:
     """Resolves ``tenant -> regional gRPC target`` via the control plane."""
 
@@ -64,7 +69,7 @@ class DiscoveryRouter:
         self.settings = settings
         # Ordered so the sweep can evict least-recently-used, and bounded so a
         # stream of tokens for distinct tenant ids cannot grow it without limit.
-        self._cache: "OrderedDict[str, Tuple[float, Optional[str]]]" = OrderedDict()
+        self._cache: "OrderedDict[_RouteKey, Tuple[float, Optional[str]]]" = OrderedDict()
         self._lock = anyio.Lock()
         self._client: Optional[httpx.AsyncClient] = None
 
@@ -78,14 +83,15 @@ class DiscoveryRouter:
             self._cache.popitem(last=False)
 
     async def resolve(self, principal: Principal) -> Optional[str]:
+        key: _RouteKey = (principal.tenant_id, principal.claims.get("iss"))
         now = time.monotonic()
         async with self._lock:
-            cached = self._cache.get(principal.tenant_id)
+            cached = self._cache.get(key)
             if cached and cached[0] > now:
-                self._cache.move_to_end(principal.tenant_id)
+                self._cache.move_to_end(key)
                 return cached[1]
             if cached:
-                self._cache.pop(principal.tenant_id, None)
+                self._cache.pop(key, None)
 
         hint = principal.tenant_slug or principal.tenant_id
         client = self._client or httpx.AsyncClient(timeout=self.settings.http_timeout_seconds)
@@ -118,11 +124,11 @@ class DiscoveryRouter:
             raise RoutingError("discovery response has no usable endpoint")
 
         async with self._lock:
-            self._cache[principal.tenant_id] = (
+            self._cache[key] = (
                 time.monotonic() + self.settings.discovery_cache_seconds,
                 target,
             )
-            self._cache.move_to_end(principal.tenant_id)
+            self._cache.move_to_end(key)
             self._sweep_locked(time.monotonic())
         logger.info(
             "resolved tenant routing",
