@@ -318,8 +318,8 @@ async def test_the_discovery_cache_is_bounded_and_lru(monkeypatch):
 
     assert len(router._cache) <= DISCOVERY_CACHE_MAX
     # The oldest were the ones dropped.
-    assert "tenant-0" not in router._cache
-    assert f"tenant-{DISCOVERY_CACHE_MAX + 49}" in router._cache
+    assert ("tenant-0", None) not in router._cache
+    assert (f"tenant-{DISCOVERY_CACHE_MAX + 49}", None) in router._cache
 
 
 async def test_the_discovery_cache_sweeps_expired_entries(monkeypatch):
