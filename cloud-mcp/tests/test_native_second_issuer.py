@@ -27,6 +27,8 @@ from test_native_tokens import (
 )
 
 from kumiho_cloud_mcp.app import create_app
+from kumiho_cloud_mcp.auth import Principal
+from kumiho_cloud_mcp.clients import DiscoveryRouter, RoutingError
 from kumiho_cloud_mcp.settings import load_settings
 
 pytestmark = pytest.mark.anyio
@@ -192,3 +194,32 @@ async def test_issuer_is_matched_exactly(app, world, second_keypair):
 async def test_control_plane_tokens_keep_working_next_to_two_runtimes(app, world, keypair):
     assert await _statuses(app, world, keypair.sign(base_claims())) == [200]
     assert (world.native_jwks_calls, world.second_jwks_calls) == (0, 0)
+
+
+# -- routing cache -----------------------------------------------------------
+
+
+async def test_a_route_cached_for_one_issuer_is_not_used_for_the_other():
+    """A warm route must not let another runtime's token skip the control plane's issuer check."""
+    asked = []
+
+    def discovery(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers["authorization"])
+        if asked[-1] == "Bearer first-token":
+            return httpx.Response(200, json={"region": {"grpc_authority": "db1.test:443"}})
+        return httpx.Response(403, json={"error": "issuer_does_not_serve_tenant"})
+
+    def principal(token: str, issuer: str) -> Principal:
+        return Principal(
+            tenant_id="tenant-a", user_id="u", token=token, kind="native", claims={"iss": issuer}
+        )
+
+    router = DiscoveryRouter(load_settings(SECOND_ENV))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(discovery)) as http:
+        router.attach(http)
+        assert await router.resolve(principal("first-token", NATIVE_ISSUER)) == "db1.test:443"
+        assert await router.resolve(principal("first-token", NATIVE_ISSUER)) == "db1.test:443"
+        assert len(asked) == 1
+        with pytest.raises(RoutingError):
+            await router.resolve(principal("second-token", SECOND_ISSUER))
+    assert len(asked) == 2
